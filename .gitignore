@@ -1,0 +1,10 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+venv/
+.DS_Store
+.built-*
+results.json
+results.txt
+error_log.txt

@@ -1,0 +1,16 @@
+[server]
+address = "0.0.0.0"
+port = 8501
+headless = true
+
+[browser]
+gatherUsageStats = false
+
+# Medium-tone colour scheme: not white, not dark.
+# backgroundColor must match SURFACE in app.py.
+[theme]
+base = "light"
+primaryColor = "#3672b0"
+backgroundColor = "#e3e7ec"
+secondaryBackgroundColor = "#d3dae1"
+textColor = "#1f2a37"

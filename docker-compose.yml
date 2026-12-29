@@ -1,0 +1,135 @@
+# Social Media Sentiment at Scale - whole pipeline in one file.
+#
+#   YouTube API -> collector -> Kafka -> Spark (+ sentiment model) -> MongoDB -> Streamlit dashboard
+#
+# Start:  double-click "start.bat"  (or: docker compose up --build -d)
+# Stop:   double-click "stop.bat"   (or: docker compose stop)
+# Wipe:   docker compose down -v      (also deletes the stored comments and the cached model)
+
+name: yt-sentiment
+
+services:
+  # ---------------------------------------------------------------- Kafka (single node, KRaft, no ZooKeeper)
+  kafka:
+    image: apache/kafka:4.3.1
+    hostname: kafka
+    # No port is opened on your machine: only the other containers use Kafka. That way it can run
+    # next to another project (such as the course labs) that already uses port 9092.
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: "broker,controller"
+      KAFKA_LISTENERS: "CONTROLLER://:29093,PLAINTEXT_HOST://:9092,PLAINTEXT://:19092"
+      # the other containers reach Kafka at kafka:19092; localhost:9092 only works inside this container
+      KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT_HOST://localhost:9092,PLAINTEXT://kafka:19092"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT"
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@kafka:29093"
+      KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_INTER_BROKER_LISTENER_NAME: "PLAINTEXT"
+      CLUSTER_ID: "4L6g3nShT-eMCtK--X86sw"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 1
+      KAFKA_LOG_DIRS: "/tmp/kraft-combined-logs"
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"   # plenty for one small topic, easier on laptop RAM
+
+  # one-shot helper: waits until Kafka answers, creates the topic, then exits
+  kafka-init:
+    image: apache/kafka:4.3.1
+    depends_on:
+      - kafka
+    restart: "no"
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        tries=0
+        until timeout 40 /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --list > /dev/null 2>&1; do
+          tries=$$((tries + 1))
+          if [ $$tries -ge 8 ]; then
+            echo "kafka did not answer - giving up"
+            exit 1
+          fi
+          echo "waiting for kafka..."
+          sleep 5
+        done
+        set -e
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic youtube-comments --partitions 1 --replication-factor 1
+        echo "topic youtube-comments is ready"
+
+  # ---------------------------------------------------------------- MongoDB
+  mongo:
+    image: mongo:7.0
+    command: ["mongod", "--wiredTigerCacheSizeGB", "0.5"]
+    ports:
+      - "127.0.0.1:27018:27017"          # connect MongoDB Compass to mongodb://localhost:27018
+    volumes:
+      - mongo-data:/data/db
+
+  # ---------------------------------------------------------------- Step 1+2: YouTube -> Kafka
+  collector:
+    build: ./collector
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      mongo:
+        condition: service_started
+    restart: unless-stopped
+    environment:
+      KAFKA_BOOTSTRAP: kafka:19092
+      KAFKA_TOPIC: youtube-comments
+      MONGO_URI: mongodb://mongo:27017         # the video list is stored here
+      MONGO_DB: yt_sentiment
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      VIDEO_IDS: ${VIDEO_IDS:-}
+      POLL_SECONDS: ${POLL_SECONDS:-60}
+      MAX_PAGES: ${MAX_PAGES:-5}
+
+  # ---------------------------------------------------------------- Step 3+4+5: Kafka -> Spark -> sentiment -> MongoDB
+  spark:
+    build: ./spark
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      mongo:
+        condition: service_started
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4050:4040"            # Spark UI: http://localhost:4050
+    environment:
+      KAFKA_BOOTSTRAP: kafka:19092
+      KAFKA_TOPIC: youtube-comments
+      MONGO_URI: mongodb://mongo:27017
+      MONGO_DB: yt_sentiment
+      MAX_COMMENTS_PER_BATCH: "100"         # results are saved after every batch
+      SENTIMENT_ENGINE: ${SENTIMENT_ENGINE:-hf}
+      SENTIMENT_MODEL: ${SENTIMENT_MODEL:-cardiffnlp/twitter-roberta-base-sentiment-latest}
+    volumes:
+      - hf-cache:/root/.cache/huggingface   # keeps the downloaded model between restarts
+      # use the code from this folder directly, so a change only needs a restart, not a rebuild
+      - ./spark/job.py:/app/job.py:ro
+      - ./spark/sentiment.py:/app/sentiment.py:ro
+      - ./spark/speed_test.py:/app/speed_test.py:ro
+      - ./spark/benchmark.py:/app/benchmark.py:ro
+
+  # ---------------------------------------------------------------- Step 6: dashboard
+  dashboard:
+    build: ./dashboard
+    depends_on:
+      - mongo
+    restart: unless-stopped
+    ports:
+      - "8501:8501"
+    environment:
+      MONGO_URI: mongodb://mongo:27017
+      MONGO_DB: yt_sentiment
+      DISPLAY_TZ: ${DISPLAY_TZ:-Asia/Karachi}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}    # for the video search
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./dashboard:/app:ro
+
+volumes:
+  mongo-data:
+  hf-cache:

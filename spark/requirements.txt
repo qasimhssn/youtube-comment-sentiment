@@ -1,0 +1,8 @@
+# torch (CPU build) is installed separately in the Dockerfile
+pyspark==4.2.1
+pandas==2.3.3        # PySpark 4.2 does not fully support pandas 3 yet
+pyarrow==26.0.1
+numpy==2.5.5
+pymongo==4.20.3
+transformers==5.27.1
+vaderSentiment==3.3.2

@@ -1,0 +1,4 @@
+# keep Unix line endings on Windows too, so the files work inside the Linux containers
+* text=auto eol=lf
+# ... except the double-click files, which Windows needs with its own line endings
+*.bat text eol=crlf
