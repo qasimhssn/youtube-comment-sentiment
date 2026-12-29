@@ -3,8 +3,8 @@
 Search for a YouTube video, click **Analyse**, and see what its commenters think: how many are positive, neutral or
 negative, how that changes over time, and what people praise or complain about.
 
-Big Data Analytics course project (BS Computer Science, NASTP, Fall 2026) by Muhammad Bilal, Habib,
-Syed Qasim Hassan and Vishal.
+Big Data Analytics course project (BS Computer Science, NASTP, Fall 2026) by Muhammad Bilal, Syed Qasim Hassan,
+Malik Habib and Vishal.
 
 ![Dashboard](docs/dashboard.png)
 
