@@ -293,9 +293,56 @@ st.title("YouTube comment sentiment")
 db = get_database()
 collection = db["comments"]
 
+# Persistent negative sentiment alert history
+alerts_collection = db["sentiment_alerts"]
+
 
 def known_titles():
     return sorted(title for title in collection.distinct("video_title") if title)
+
+def save_sentiment_alert(negative_share, alert_level, comment_count, latest):
+    """Save a new negative sentiment spike without duplicating active alerts."""
+
+    video_titles = sorted({
+        comment.get("video_title", "Unknown video")
+        for comment in latest
+    })
+
+    alert_key = "|".join(video_titles) or "all-videos"
+
+    state_collection = db["sentiment_alert_state"]
+
+    state = state_collection.find_one({"_id": alert_key})
+
+    if state and state.get("active", False):
+        return
+
+    alert = {
+        "scope": alert_key,
+        "videos": video_titles,
+        "negative_percentage": round(negative_share, 2),
+        "threshold": alert_level,
+        "comment_count": comment_count,
+        "detected_at": datetime.now(timezone.utc),
+    }
+
+    alerts_collection.insert_one(alert)
+
+    state_collection.update_one(
+        {"_id": alert_key},
+        {"$set": {"active": True}},
+        upsert=True,
+    )
+
+
+def reset_sentiment_alert(alert_key):
+    """Reset an alert state when sentiment returns to normal."""
+
+    db["sentiment_alert_state"].update_one(
+        {"_id": alert_key},
+        {"$set": {"active": False}},
+        upsert=True,
+    )
 
 
 try:
@@ -435,14 +482,49 @@ def live_view():
             icon=":material/science:",
         )
 
+
     # ---- alert: share of negative comments among the newest ones
     newest = latest[:ALERT_WINDOW]
-    negative_share = 100 * sum(comment["sentiment"] == "negative" for comment in newest) / len(newest)
-    status = f"{negative_share:.0f}% of the newest {len(newest)} comments are negative (alert level: {alert_level}%)."
+
+    negative_share = (
+        100 * sum(comment["sentiment"] == "negative" for comment in newest)
+        / len(newest)
+    )
+
+    video_titles = sorted({
+        comment.get("video_title", "Unknown video")
+        for comment in newest
+    })
+
+    alert_key = "|".join(video_titles) or "all-videos"
+
+    status = (
+        f"{negative_share:.0f}% of the newest {len(newest)} comments "
+        f"are negative (alert level: {alert_level}%)."
+    )
+
     if negative_share >= alert_level:
-        st.error(f"Negative spike - {status}", icon=":material/warning:")
+
+        save_sentiment_alert(
+            negative_share,
+            alert_level,
+            len(newest),
+            newest,
+        )
+
+        st.error(
+            f"Negative spike - {status}",
+            icon=":material/warning:",
+        )
+
     else:
-        st.success(f"Normal - {status}", icon=":material/check_circle:")
+
+        reset_sentiment_alert(alert_key)
+
+        st.success(
+            f"Normal - {status}",
+            icon=":material/check_circle:",
+        )
 
     # ---- headline numbers
     tiles = st.columns(5)
@@ -515,10 +597,52 @@ def live_view():
             "Confidence": st.column_config.NumberColumn(format="%.2f"), "Comment": st.column_config.TextColumn(width="large"),
         },
     )
+
     st.caption(
         f"Showing the newest {len(latest)} of {total:,} comments. "
         f"Last refreshed {pd.Timestamp.now(tz=DISPLAY_TZ):%H:%M:%S}."
     )
+
+    # ---- persistent negative sentiment alert history
+    st.markdown("##### Negative sentiment alert history")
+
+    alert_history = list(
+        alerts_collection.find(
+            {},
+            {"_id": 0}
+        ).sort("detected_at", -1).limit(50)
+    )
+
+    if alert_history:
+        history_table = pd.DataFrame(alert_history)
+
+        history_table["Detected at"] = (
+            pd.to_datetime(history_table["detected_at"], utc=True)
+            .dt.tz_convert(DISPLAY_TZ)
+            .dt.strftime("%d %b %Y, %H:%M:%S")
+        )
+
+        history_table["Videos"] = history_table["videos"].apply(
+            lambda names: ", ".join(names)
+        )
+
+        history_table = history_table.rename(columns={
+            "negative_percentage": "Negative %",
+            "threshold": "Alert threshold %",
+            "comment_count": "Comments checked",
+        })
+
+        st.dataframe(
+            history_table[
+                ["Detected at", "Videos", "Negative %",
+                 "Alert threshold %", "Comments checked"]
+            ],
+            width="stretch",
+            hide_index=True,
+        )
+
+    else:
+        st.info("No negative sentiment alerts have been recorded yet.")
 
 
 live_view()
